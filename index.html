@@ -21,6 +21,11 @@ article{background:linear-gradient(160deg,#101D36,#0A101D);border:1px solid #1E3
 .team{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0}
 .team b{font-size:17px}
 .score{font-size:26px;font-weight:700}
+.open{width:100%;margin-top:10px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+h2{font-size:15px;margin:14px 0 6px}
+h3{font-size:13px;color:#19E3EA;margin:0 0 6px}
+.cols p{font-size:13px;margin:0 0 6px}
 </style>
 </head>
 <body>
@@ -51,6 +56,67 @@ const el = (tag, cls, text) => {
 const manila = (date, opts) =>
   new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', ...opts }).format(date);
 
+// Matchup details: injuries and starters from ESPN
+const BASE = API.replace('/scoreboard', '');
+const opened = new Map(); // event id -> loaded panel, kept across refreshes
+
+async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+function startersFrom(summary, teamId) {
+  const group = summary.boxscore?.players?.find(g => g.team.id === teamId);
+  return (group?.statistics?.[0]?.athletes || [])
+    .filter(a => a.starter)
+    .map(a => `${a.athlete.position?.abbreviation || ''} ${a.athlete.displayName}`.trim());
+}
+
+async function lineup(summary, teamId, gameDate) {
+  const now = startersFrom(summary, teamId);
+  if (now.length) return { note: 'Starters this game', names: now };
+  try {
+    const schedule = await getJSON(`${BASE}/teams/${teamId}/schedule`);
+    const last = schedule.events
+      .filter(e => e.competitions[0].status?.type?.completed && new Date(e.date) < new Date(gameDate))
+      .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
+    if (last) {
+      const names = startersFrom(await getJSON(`${BASE}/summary?event=${last.id}`), teamId);
+      if (names.length) return { note: 'Last game’s starters, not confirmed', names };
+    }
+  } catch (err) { /* fall through to the message below */ }
+  return { note: 'Starters not available yet', names: [] };
+}
+
+async function details(event, teams, panel) {
+  panel.replaceChildren(el('p', 'muted', 'Loading matchup…'));
+  try {
+    const summary = await getJSON(`${BASE}/summary?event=${event.id}`);
+    const lineups = await Promise.all(teams.map(c => lineup(summary, c.team.id, event.date)));
+    const starters = el('div', 'cols');
+    const injuries = el('div', 'cols');
+    teams.forEach((c, i) => {
+      const s = el('div');
+      s.append(el('h3', '', c.team.abbreviation), el('p', 'muted', lineups[i].note));
+      lineups[i].names.forEach(n => s.append(el('p', '', n)));
+      starters.append(s);
+
+      const col = el('div');
+      col.append(el('h3', '', c.team.abbreviation));
+      const report = summary.injuries?.find(r => r.team.id === c.team.id);
+      if (!summary.injuries) col.append(el('p', 'muted', 'No injury data from ESPN'));
+      else if (!report?.injuries?.length) col.append(el('p', 'muted', 'None listed'));
+      else report.injuries.forEach(x => col.append(el('p', '', `${x.athlete.displayName}: ${x.status}`)));
+      injuries.append(col);
+    });
+    panel.replaceChildren(el('h2', '', 'Starters'), starters, el('h2', '', 'Injuries'), injuries,
+      el('p', 'muted', 'Checked ' + manila(new Date(), { hour: 'numeric', minute: '2-digit' })));
+  } catch (err) {
+    panel.replaceChildren(el('p', 'muted', 'Couldn’t load this matchup. Close it and tap again.'));
+  }
+}
+
 function card(event) {
   const comp = event.competitions[0];
   const type = event.status.type;
@@ -71,6 +137,20 @@ function card(event) {
     if (type.state !== 'pre') row.append(el('span', 'score', c.score));
     box.append(row);
   }
+  const button = el('button', 'open', opened.has(event.id) ? 'Hide matchup' : 'Injuries and starters');
+  const panel = opened.get(event.id) || el('div');
+  button.onclick = () => {
+    if (opened.has(event.id)) {
+      opened.delete(event.id);
+      panel.replaceChildren();
+      button.textContent = 'Injuries and starters';
+    } else {
+      opened.set(event.id, panel);
+      button.textContent = 'Hide matchup';
+      details(event, teams, panel);
+    }
+  };
+  box.append(button, panel);
   return box;
 }
 
