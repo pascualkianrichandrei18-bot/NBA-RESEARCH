@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NBA Research">
 <title>NBA Games Today</title>
 <style>
 :root{color-scheme:dark}
@@ -42,6 +48,8 @@ button[aria-pressed="true"]{background:#19E3EA;color:#000}
 .meter div{background:#19E3EA}
 .split{display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin:4px 0}
 .line{position:absolute;left:0;right:0;border-top:2px dashed #fff}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top);background:#000;z-index:5}
 </style>
 </head>
 <body>
