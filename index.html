@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>NBA Games Today</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font-family:system-ui,sans-serif}
+main{max-width:480px;margin:0 auto;padding:16px}
+h1{font-size:24px;margin:0 0 4px}
+.muted{color:#9AA7BD;font-size:13px;margin:0}
+nav{display:flex;align-items:center;gap:8px;margin:14px 0}
+button{background:#0E3A52;color:#fff;border:1px solid #19E3EA;border-radius:20px;padding:10px 14px;font-size:14px}
+#date{flex:1;text-align:center;font-weight:600}
+article{background:linear-gradient(160deg,#101D36,#0A101D);border:1px solid #1E3052;border-radius:18px;box-shadow:0 8px 24px rgba(46,139,255,.14);padding:14px;margin-bottom:12px}
+.status{font-size:13px;color:#19E3EA;margin:0 0 10px}
+.live{color:#FF8A8A;font-weight:700}
+.team{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0}
+.team b{font-size:17px}
+.score{font-size:26px;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+  <h1>NBA games</h1>
+  <p class="muted" id="updated">Loading…</p>
+  <nav>
+    <button id="prev">Previous</button>
+    <span id="date"></span>
+    <button id="next">Next</button>
+  </nav>
+  <div id="games" aria-live="polite"></div>
+  <p class="muted">Data from ESPN. Times are Philippine time.</p>
+</main>
+<script>
+const API = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard';
+// US Eastern date, so the default matches the current NBA game day
+const todayUS = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+let day = new Date(todayUS + 'T12:00:00Z');
+let latest = 0;
+
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const manila = (date, opts) =>
+  new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', ...opts }).format(date);
+
+function card(event) {
+  const comp = event.competitions[0];
+  const type = event.status.type;
+  const box = el('article');
+  const tip = manila(new Date(event.date), { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const label = type.state === 'pre' ? (type.name === 'STATUS_SCHEDULED' ? tip : type.shortDetail)
+    : type.state === 'in' ? 'Live: ' + type.shortDetail
+    : type.shortDetail;
+  box.append(el('p', type.state === 'in' ? 'status live' : 'status', label));
+  const teams = [...comp.competitors].sort((a, b) => (a.homeAway === 'away' ? -1 : 1));
+  for (const c of teams) {
+    const row = el('div', 'team');
+    const left = el('div');
+    const record = c.records?.[0]?.summary;
+    left.append(el('b', '', c.team.displayName));
+    left.append(el('p', 'muted', (c.homeAway === 'home' ? 'Home' : 'Away') + (record ? ', ' + record : '')));
+    row.append(left);
+    if (type.state !== 'pre') row.append(el('span', 'score', c.score));
+    box.append(row);
+  }
+  return box;
+}
+
+async function load() {
+  const request = ++latest;
+  const list = document.getElementById('games');
+  const updated = document.getElementById('updated');
+  document.getElementById('date').textContent =
+    'US ' + new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(day);
+  try {
+    const res = await fetch(API + '?dates=' + day.toISOString().slice(0, 10).replaceAll('-', ''));
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    if (request !== latest) return;
+    const cards = data.events.map(card);
+    list.replaceChildren(...(cards.length ? cards : [el('article', '', 'No games listed for this date. Try Next.')]));
+    updated.textContent = 'Last updated ' + manila(new Date(), { hour: 'numeric', minute: '2-digit' });
+  } catch (err) {
+    if (request !== latest) return;
+    updated.textContent = 'Couldn’t load games from ESPN. Check your internet; it will retry in a minute.';
+  }
+}
+
+function move(step) {
+  day.setUTCDate(day.getUTCDate() + step);
+  document.getElementById('games').replaceChildren();
+  document.getElementById('updated').textContent = 'Loading…';
+  load();
+}
+document.getElementById('prev').onclick = () => move(-1);
+document.getElementById('next').onclick = () => move(1);
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
