@@ -26,6 +26,22 @@ article{background:linear-gradient(160deg,#101D36,#0A101D);border:1px solid #1E3
 h2{font-size:15px;margin:14px 0 6px}
 h3{font-size:13px;color:#19E3EA;margin:0 0 6px}
 .cols p{font-size:13px;margin:0 0 6px}
+.player{display:block;width:100%;text-align:left;background:#0D2B3F;border:0;border-radius:8px;padding:8px;margin-bottom:6px;font-size:13px}
+.tag{display:block;color:#FFD166;font-size:12px}
+dialog{width:min(94vw,460px);max-height:90vh;background:#0A101D;color:#fff;border:1px solid #1E3052;border-radius:18px;padding:16px}
+dialog::backdrop{background:rgba(0,0,0,.8)}
+.row{display:flex;gap:6px;align-items:center;margin:10px 0}
+.row button{flex:1}
+button[aria-pressed="true"]{background:#19E3EA;color:#000}
+.big{font-size:28px;font-weight:700;color:#19E3EA;margin:6px 0}
+.chart{display:flex;gap:4px;align-items:flex-end;height:150px;position:relative;margin-bottom:20px}
+.bar{flex:1;background:#3A4A6B;border-radius:5px 5px 0 0;position:relative}
+.bar.hit{background:linear-gradient(#19E3EA,#0B8FA8)}
+.bar span{position:absolute;left:0;right:0;bottom:-18px;text-align:center;font-size:11px}
+.meter{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#2E8BFF}
+.meter div{background:#19E3EA}
+.split{display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin:4px 0}
+.line{position:absolute;left:0;right:0;border-top:2px dashed #fff}
 </style>
 </head>
 <body>
@@ -38,6 +54,7 @@ h3{font-size:13px;color:#19E3EA;margin:0 0 6px}
     <button id="next">Next</button>
   </nav>
   <div id="games" aria-live="polite"></div>
+  <dialog id="player"></dialog>
   <p class="muted">Data from ESPN. Times are Philippine time.</p>
 </main>
 <script>
@@ -66,27 +83,81 @@ async function getJSON(url) {
   return res.json();
 }
 
-function startersFrom(summary, teamId) {
+function playersFrom(summary, teamId) {
   const group = summary.boxscore?.players?.find(g => g.team.id === teamId);
   return (group?.statistics?.[0]?.athletes || [])
-    .filter(a => a.starter)
-    .map(a => `${a.athlete.position?.abbreviation || ''} ${a.athlete.displayName}`.trim());
+    .filter(a => a.starter || (!a.didNotPlay && a.stats?.length))
+    .map(a => ({ id: a.athlete.id, name: a.athlete.displayName, pos: a.athlete.position?.abbreviation || '', starter: a.starter }));
 }
 
 async function lineup(summary, teamId, gameDate) {
-  const now = startersFrom(summary, teamId);
-  if (now.length) return { note: 'Starters this game', names: now };
+  const now = playersFrom(summary, teamId);
+  if (now.some(p => p.starter)) return { note: 'Starters this game', players: now };
   try {
     const schedule = await getJSON(`${BASE}/teams/${teamId}/schedule`);
     const last = schedule.events
       .filter(e => e.competitions[0].status?.type?.completed && new Date(e.date) < new Date(gameDate))
       .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
     if (last) {
-      const names = startersFrom(await getJSON(`${BASE}/summary?event=${last.id}`), teamId);
-      if (names.length) return { note: 'Last game’s starters, not confirmed', names };
+      const players = playersFrom(await getJSON(`${BASE}/summary?event=${last.id}`), teamId);
+      if (players.length) return { note: 'Last game’s starters, not confirmed', players };
     }
   } catch (err) { /* fall through to the message below */ }
-  return { note: 'Starters not available yet', names: [] };
+  return { note: 'Starters not available yet', players: [] };
+}
+
+// Average point margin over a team's last 10 finished games
+async function recentMargin(teamId, gameDate) {
+  const schedule = await getJSON(`${BASE}/teams/${teamId}/schedule`);
+  const points = c => Number(c.score?.value ?? c.score);
+  const margins = schedule.events
+    .filter(e => e.competitions[0].status?.type?.completed && new Date(e.date) < new Date(gameDate))
+    .sort((a, b) => new Date(a.date) - new Date(b.date))
+    .slice(-10)
+    .map(e => {
+      const sides = e.competitions[0].competitors;
+      const us = sides.find(c => c.team.id === teamId);
+      const them = sides.find(c => c.team.id !== teamId);
+      return points(us) - points(them);
+    })
+    .filter(Number.isFinite);
+  if (!margins.length) throw new Error('no games');
+  return margins.reduce((a, b) => a + b, 0) / margins.length;
+}
+
+async function winChance(event, teams, summary) {
+  const box = el('div');
+  if (event.status.type.state !== 'pre') return box; // pre-game estimate only
+  box.append(el('h2', '', 'Win chance (estimate)'));
+  const [away, home] = teams;
+  try {
+    const [awayMargin, homeMargin] = await Promise.all(teams.map(c => recentMargin(c.team.id, event.date)));
+    const [a, h] = teams.map(c => {
+      const [wins, losses] = c.records[0].summary.split('-').map(Number);
+      return (wins + 1) / (wins + losses + 2);
+    });
+    // Season records, recent margins and a home-court boost
+    const score = 0.6 * (Math.log(h / (1 - h)) - Math.log(a / (1 - a))) + 0.05 * (homeMargin - awayMargin) + 0.35;
+    const homePct = Math.round(100 / (1 + Math.exp(-score)));
+    const names = el('div', 'split');
+    names.append(el('span', '', `${away.team.abbreviation} ${100 - homePct}%`), el('span', '', `${home.team.abbreviation} ${homePct}%`));
+    const meter = el('div', 'meter');
+    const fill = el('div');
+    fill.style.width = (100 - homePct) + '%';
+    meter.append(fill);
+    const signed = n => (n > 0 ? '+' : '') + n.toFixed(1);
+    box.append(names, meter,
+      el('p', 'muted', `Last 10 average margin: ${away.team.abbreviation} ${signed(awayMargin)}, ${home.team.abbreviation} ${signed(homeMargin)}. Includes season record and home court. Injuries are not counted yet.`));
+  } catch (err) {
+    box.append(el('p', 'muted', 'Not enough data for an estimate.'));
+  }
+  const espnHome = Number(summary.predictor?.homeTeam?.gameProjection);
+  const espnAway = Number(summary.predictor?.awayTeam?.gameProjection);
+  const espn = espnHome || (espnAway ? 100 - espnAway : 0);
+  box.append(el('p', 'muted', espn
+    ? `ESPN’s prediction: ${away.team.abbreviation} ${Math.round(100 - espn)}%, ${home.team.abbreviation} ${Math.round(espn)}%`
+    : 'ESPN’s prediction is not available for this game.'));
+  return box;
 }
 
 async function details(event, teams, panel) {
@@ -99,7 +170,16 @@ async function details(event, teams, panel) {
     teams.forEach((c, i) => {
       const s = el('div');
       s.append(el('h3', '', c.team.abbreviation), el('p', 'muted', lineups[i].note));
-      lineups[i].names.forEach(n => s.append(el('p', '', n)));
+      const hurt = summary.injuries?.find(r => r.team.id === c.team.id)?.injuries || [];
+      let bench = false;
+      [...lineups[i].players].sort((a, b) => b.starter - a.starter).forEach(p => {
+        if (!p.starter && !bench) { s.append(el('p', 'muted', 'Bench')); bench = true; }
+        const b = el('button', 'player', `${p.pos} ${p.name}`);
+        const injury = hurt.find(x => x.athlete.id === p.id || x.athlete.displayName === p.name);
+        if (injury) b.append(el('span', 'tag', injury.status));
+        b.onclick = () => showPlayer(p, teams[1 - i].team, injury?.status);
+        s.append(b);
+      });
       starters.append(s);
 
       const col = el('div');
@@ -110,11 +190,100 @@ async function details(event, teams, panel) {
       else report.injuries.forEach(x => col.append(el('p', '', `${x.athlete.displayName}: ${x.status}`)));
       injuries.append(col);
     });
-    panel.replaceChildren(el('h2', '', 'Starters'), starters, el('h2', '', 'Injuries'), injuries,
+    const chance = await winChance(event, teams, summary);
+    panel.replaceChildren(chance, el('h2', '', 'Starters'), starters, el('h2', '', 'Injuries'), injuries,
       el('p', 'muted', 'Checked ' + manila(new Date(), { hour: 'numeric', minute: '2-digit' })));
   } catch (err) {
     panel.replaceChildren(el('p', 'muted', 'Couldn’t load this matchup. Close it and tap again.'));
   }
+}
+
+const GAMELOG = 'https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes';
+let shown = 0;
+
+function gamesFrom(data) {
+  const column = key => data.labels.indexOf(key);
+  const games = new Map();
+  for (const season of data.seasonTypes || []) {
+    if (/preseason/i.test(season.displayName)) continue;
+    for (const category of season.categories || []) {
+      for (const e of category.events || []) {
+        const info = data.events[e.eventId];
+        if (!info) continue;
+        const value = key => Number(e.stats[column(key)]);
+        games.set(e.eventId, { date: new Date(info.gameDate), opp: info.opponent,
+          MIN: value('MIN'), PTS: value('PTS'), REB: value('REB'), AST: value('AST') });
+      }
+    }
+  }
+  return [...games.values()].sort((a, b) => a.date - b.date);
+}
+
+async function showPlayer(player, opponent, injury) {
+  const request = ++shown;
+  const box = document.getElementById('player');
+  const close = el('button', '', 'Close');
+  close.onclick = () => box.close();
+  const body = el('div');
+  body.append(el('p', 'muted', 'Loading stats…'));
+  box.replaceChildren(el('h2', '', player.name), body, close);
+  if (injury) body.before(el('p', 'tag', 'Injury status: ' + injury));
+  if (!box.open) box.showModal();
+
+  let games;
+  try {
+    games = gamesFrom(await getJSON(`${GAMELOG}/${player.id}/gamelog`));
+  } catch (err) {
+    if (request === shown) body.replaceChildren(el('p', 'muted', 'Couldn’t load stats. Close and tap the player again.'));
+    return;
+  }
+  if (request !== shown) return;
+  if (!games.length) { body.replaceChildren(el('p', 'muted', 'No games found this season.')); return; }
+
+  const last = games.slice(-10);
+  const average = key => last.reduce((sum, g) => sum + g[key], 0) / last.length;
+  let stat = 'PTS';
+  let target = Math.max(1, Math.round(average(stat)));
+
+  function draw() {
+    const tabs = el('div', 'row');
+    for (const [key, label] of [['PTS', 'Points'], ['REB', 'Rebounds'], ['AST', 'Assists']]) {
+      const b = el('button', '', label);
+      b.setAttribute('aria-pressed', key === stat);
+      b.onclick = () => { stat = key; target = Math.max(1, Math.round(average(key))); draw(); };
+      tabs.append(b);
+    }
+    const stepper = el('div', 'row');
+    const down = el('button', '', '−');
+    const up = el('button', '', '+');
+    down.onclick = () => { target = Math.max(1, target - 1); draw(); };
+    up.onclick = () => { target += 1; draw(); };
+    stepper.append(down, el('b', '', `Target ${target}+`), up);
+
+    const hits = last.filter(g => g[stat] >= target).length;
+    const top = Math.max(target, ...last.map(g => g[stat]));
+    const chart = el('div', 'chart');
+    for (const g of last) {
+      const bar = el('div', g[stat] >= target ? 'bar hit' : 'bar');
+      bar.style.height = (g[stat] / top * 100) + '%';
+      bar.append(el('span', '', g[stat]));
+      chart.append(bar);
+    }
+    const line = el('div', 'line');
+    line.style.bottom = (target / top * 100) + '%';
+    chart.append(line);
+
+    const versus = games.filter(g => g.opp?.id === opponent.id);
+    const describe = g => `${manila(g.date, { month: 'short', day: 'numeric' })}: ${g[stat]} in ${g.MIN} min`;
+    body.replaceChildren(tabs, stepper,
+      el('p', 'big', `${hits} of ${last.length} (${Math.round(hits / last.length * 100)}%)`),
+      el('p', 'muted', `Last ${last.length} games, oldest to latest. Average ${average(stat).toFixed(1)}, ${average('MIN').toFixed(0)} min.`),
+      chart,
+      el('h2', '', `This season against ${opponent.abbreviation}`),
+      ...(versus.length ? versus.map(g => el('p', '', describe(g))) : [el('p', 'muted', 'No games yet.')]),
+      el('p', 'muted', 'Past results, not a guarantee.'));
+  }
+  draw();
 }
 
 function card(event) {
