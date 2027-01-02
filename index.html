@@ -44,6 +44,9 @@ button[aria-pressed="true"]{background:#19E3EA;color:#000}
 .bar{flex:1;background:#3A4A6B;border-radius:5px 5px 0 0;position:relative}
 .bar.hit{background:linear-gradient(#19E3EA,#0B8FA8)}
 .bar span{position:absolute;left:0;right:0;bottom:-18px;text-align:center;font-size:11px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:10px}
+td,th{padding:5px 2px;text-align:right;border-bottom:1px solid #1E3052}
+td:first-child,th:first-child{text-align:left}
 .meter{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#2E8BFF}
 .meter div{background:#19E3EA}
 .split{display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin:4px 0}
@@ -98,22 +101,60 @@ function playersFrom(summary, teamId) {
     .map(a => ({ id: a.athlete.id, name: a.athlete.displayName, pos: a.athlete.position?.abbreviation || '', starter: a.starter }));
 }
 
+const summaries = new Map(); // finished games don't change, so keep them
+const pastSummary = id => summaries.get(id) || summaries.set(id, getJSON(`${BASE}/summary?event=${id}`)
+  .catch(err => { summaries.delete(id); throw err; })).get(id);
+
+// Every player on the roster; five are marked as (projected) starters
 async function lineup(summary, teamId, gameDate) {
+  const everyone = new Map();
+  const add = p => everyone.has(p.id) || everyone.set(p.id, { ...p, starter: false });
+  let rosterFound = true;
+  try {
+    const data = await getJSON(`${BASE}/teams/${teamId}/roster`);
+    data.athletes.flatMap(x => x.items || [x]).forEach(x =>
+      add({ id: x.id, name: x.displayName, pos: x.position?.abbreviation || '' }));
+  } catch (err) { rosterFound = false; }
+  const hurt = summary.injuries?.find(r => r.team.id === teamId)?.injuries || [];
+  hurt.forEach(x => add({ id: x.athlete.id, name: x.athlete.displayName, pos: x.athlete.position?.abbreviation || '' }));
+  const warning = rosterFound ? '' : ' Full roster didn’t load, so some players may be missing.';
+
   const now = playersFrom(summary, teamId);
-  if (now.some(p => p.starter)) return { note: 'Starters this game', players: now };
+  if (now.some(p => p.starter)) {
+    now.forEach(p => everyone.set(p.id, { ...p, played: true }));
+    return { note: 'Starters this game.' + warning, actual: true, players: [...everyone.values()] };
+  }
+
+  const starts = new Map();
+  let lastPlayed = null;
+  let used = 0;
   try {
     const schedule = await getJSON(`${BASE}/teams/${teamId}/schedule`);
-    const last = schedule.events
+    const recent = schedule.events
       .filter(e => e.competitions[0].status?.type?.completed && new Date(e.date) < new Date(gameDate))
-      .sort((a, b) => new Date(b.date) - new Date(a.date))[0];
-    if (last) {
-      const players = playersFrom(await getJSON(`${BASE}/summary?event=${last.id}`), teamId);
-      if (players.length) return { note: 'Last game’s starters, not confirmed', players };
-    }
-  } catch (err) { /* fall through to the message below */ }
-  return { note: 'Starters not available yet', players: [] };
-}
+      .sort((a, b) => new Date(b.date) - new Date(a.date))
+      .slice(0, 5);
+    const games = await Promise.all(recent.map(e => pastSummary(e.id)));
+    games.forEach((game, i) => {
+      const players = playersFrom(game, teamId);
+      if (!players.length) return;
+      used++;
+      if (!lastPlayed) lastPlayed = new Set(players.map(p => p.id));
+      players.forEach(p => {
+        // only count players still on the team
+        if (!everyone.has(p.id)) { if (rosterFound) return; add(p); }
+        if (p.starter) starts.set(p.id, (starts.get(p.id) || 0) + 1 + (5 - i) / 100);
+      });
+    });
+  } catch (err) { /* show the roster without a projection */ }
 
+  const out = new Set(hurt.filter(x => /out/i.test(x.status)).map(x => x.athlete.id));
+  [...starts].filter(([id]) => !out.has(id)).sort((a, b) => b[1] - a[1]).slice(0, 5)
+    .forEach(([id]) => { everyone.get(id).starter = true; });
+  const players = [...everyone.values()].map(p => ({ ...p, missedLast: lastPlayed ? !lastPlayed.has(p.id) : false }));
+  const note = used ? `Projected from the last ${used} games, not confirmed.` : 'No projection available.';
+  return { note: note + warning, actual: false, players };
+}
 // Average point margin over a team's last 10 finished games
 async function recentMargin(teamId, gameDate) {
   const schedule = await getJSON(`${BASE}/teams/${teamId}/schedule`);
@@ -168,6 +209,44 @@ async function winChance(event, teams, summary) {
   return box;
 }
 
+// Box score table for games that are live or finished
+function fillStats(box, summary, teams) {
+  const state = summary.header?.competitions?.[0]?.status?.type?.state;
+  if (state !== 'in' && state !== 'post') { box.replaceChildren(); return; }
+  const parts = [el('h2', '', state === 'in' ? 'Live stats' : 'Final stats')];
+  for (const c of teams) {
+    const stats = summary.boxscore?.players?.find(g => g.team.id === c.team.id)?.statistics?.[0];
+    const rows = (stats?.athletes || []).filter(a => !a.didNotPlay && a.stats?.length);
+    parts.push(el('h3', '', c.team.abbreviation));
+    if (!rows.length) { parts.push(el('p', 'muted', 'No player stats yet.')); continue; }
+    const table = el('table');
+    const addRow = (tag, cells) => {
+      const tr = el('tr');
+      cells.forEach(text => tr.append(el(tag, '', text)));
+      table.append(tr);
+    };
+    addRow('th', ['Player', 'MIN', 'PTS', 'REB', 'AST']);
+    const at = key => stats.labels.indexOf(key);
+    rows.forEach(a => addRow('td', [a.athlete.shortName || a.athlete.displayName,
+      ...['MIN', 'PTS', 'REB', 'AST'].map(k => a.stats[at(k)] ?? '-')]));
+    parts.push(table);
+  }
+  parts.push(el('p', 'muted', 'Stats checked ' + manila(new Date(), { hour: 'numeric', minute: '2-digit', second: '2-digit' })));
+  box.replaceChildren(...parts);
+}
+
+// Refresh open matchups every 30 seconds while their game is on
+setInterval(() => {
+  for (const [id, panel] of opened) {
+    const watch = panel.watch;
+    if (!watch || !panel.isConnected || watch.done) continue;
+    getJSON(`${BASE}/summary?event=${id}`).then(summary => {
+      fillStats(watch.box, summary, watch.teams);
+      watch.done = summary.header?.competitions?.[0]?.status?.type?.state === 'post';
+    }).catch(() => { /* keep the last stats; try again next time */ });
+  }
+}, 30000);
+
 async function details(event, teams, panel) {
   panel.replaceChildren(el('p', 'muted', 'Loading matchup…'));
   try {
@@ -179,14 +258,20 @@ async function details(event, teams, panel) {
       const s = el('div');
       s.append(el('h3', '', c.team.abbreviation), el('p', 'muted', lineups[i].note));
       const hurt = summary.injuries?.find(r => r.team.id === c.team.id)?.injuries || [];
-      let bench = false;
+      let others = false;
       [...lineups[i].players].sort((a, b) => b.starter - a.starter).forEach(p => {
-        if (!p.starter && !bench) { s.append(el('p', 'muted', 'Bench')); bench = true; }
-        const b = el('button', 'player', `${p.pos} ${p.name}`);
+        if (!p.starter && !others) { s.append(el('p', 'muted', 'Also on the team')); others = true; }
+        const button = el('button', 'player', `${p.pos} ${p.name}`);
         const injury = hurt.find(x => x.athlete.id === p.id || x.athlete.displayName === p.name);
-        if (injury) b.append(el('span', 'tag', injury.status));
-        b.onclick = () => showPlayer(p, teams[1 - i].team, injury?.status);
-        s.append(b);
+        const tags = [];
+        if (lineups[i].actual) tags.push(p.played ? 'Played' : injury?.status || 'Has not played');
+        else {
+          tags.push(injury?.status || (summary.injuries ? 'No injury listed' : 'Status unknown'));
+          if (p.missedLast) tags.push('Missed last game');
+        }
+        button.append(el('span', 'tag', tags.join(', ')));
+        button.onclick = () => showPlayer(p, teams[1 - i].team, injury?.status);
+        s.append(button);
       });
       starters.append(s);
 
@@ -199,7 +284,10 @@ async function details(event, teams, panel) {
       injuries.append(col);
     });
     const chance = await winChance(event, teams, summary);
-    panel.replaceChildren(chance, el('h2', '', 'Starters'), starters, el('h2', '', 'Injuries'), injuries,
+    const live = el('div');
+    fillStats(live, summary, teams);
+    panel.watch = { box: live, teams, done: event.status.type.state === 'post' };
+    panel.replaceChildren(live, chance, el('h2', '', 'Lineups'), starters, el('h2', '', 'Injuries'), injuries,
       el('p', 'muted', 'Checked ' + manila(new Date(), { hour: 'numeric', minute: '2-digit' })));
   } catch (err) {
     panel.replaceChildren(el('p', 'muted', 'Couldn’t load this matchup. Close it and tap again.'));
