@@ -47,6 +47,7 @@ button[aria-pressed="true"]{background:#19E3EA;color:#000}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:10px}
 td,th{padding:5px 2px;text-align:right;border-bottom:1px solid #1E3052}
 td:first-child,th:first-child{text-align:left}
+.win{color:#19E3EA}.loss{color:#FF8A8A}
 .meter{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#2E8BFF}
 .meter div{background:#19E3EA}
 .split{display:flex;justify-content:space-between;font-size:22px;font-weight:700;margin:4px 0}
@@ -247,6 +248,41 @@ setInterval(() => {
   }
 }, 30000);
 
+// Streak, last 10 record and last 5 results for both teams
+async function recentForm(event, teams) {
+  const cols = el('div', 'cols');
+  await Promise.all(teams.map(async c => {
+    const col = el('div');
+    col.append(el('h3', '', c.team.abbreviation));
+    cols.append(col);
+    try {
+      const schedule = await getJSON(`${BASE}/teams/${c.team.id}/schedule`);
+      const points = side => Number(side.score?.value ?? side.score);
+      const games = schedule.events
+        .filter(e => e.competitions[0].status?.type?.completed && new Date(e.date) < new Date(event.date))
+        .sort((a, b) => new Date(b.date) - new Date(a.date))
+        .map(e => {
+          const sides = e.competitions[0].competitors;
+          const us = sides.find(x => x.team.id === c.team.id);
+          const them = sides.find(x => x.team.id !== c.team.id);
+          return { us: points(us), them: points(them), opp: them.team.abbreviation, won: points(us) > points(them) };
+        });
+      if (!games.length) { col.append(el('p', 'muted', 'No games yet.')); return; }
+      let streak = games.findIndex(g => g.won !== games[0].won);
+      if (streak < 0) streak = games.length;
+      const last = games.slice(0, 10);
+      const wins = last.filter(g => g.won).length;
+      col.append(
+        el('p', games[0].won ? 'win' : 'loss', `${games[0].won ? 'Won' : 'Lost'} ${streak} straight`),
+        el('p', '', `Last ${last.length}: ${wins}-${last.length - wins}`),
+        ...games.slice(0, 5).map(g => el('p', g.won ? 'win' : 'loss', `${g.won ? 'W' : 'L'} ${g.us}-${g.them} vs ${g.opp}`)));
+    } catch (err) {
+      col.append(el('p', 'muted', 'Recent games didn’t load.'));
+    }
+  }));
+  return cols;
+}
+
 async function details(event, teams, panel) {
   panel.replaceChildren(el('p', 'muted', 'Loading matchup…'));
   try {
@@ -284,10 +320,11 @@ async function details(event, teams, panel) {
       injuries.append(col);
     });
     const chance = await winChance(event, teams, summary);
+    const form = await recentForm(event, teams);
     const live = el('div');
     fillStats(live, summary, teams);
     panel.watch = { box: live, teams, done: event.status.type.state === 'post' };
-    panel.replaceChildren(live, chance, el('h2', '', 'Lineups'), starters, el('h2', '', 'Injuries'), injuries,
+    panel.replaceChildren(live, chance, el('h2', '', 'Recent form'), form, el('h2', '', 'Lineups'), starters, el('h2', '', 'Injuries'), injuries,
       el('p', 'muted', 'Checked ' + manila(new Date(), { hour: 'numeric', minute: '2-digit' })));
   } catch (err) {
     panel.replaceChildren(el('p', 'muted', 'Couldn’t load this matchup. Close it and tap again.'));
